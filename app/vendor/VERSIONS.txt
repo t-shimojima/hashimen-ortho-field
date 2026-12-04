@@ -1,0 +1,1 @@
+﻿versions: openseadragon 6.1.1, three 0.185.1, @photo-sphere-viewer/core 5.15.1, @photo-sphere-viewer/markers-plugin 5.15.1 (npm registry)

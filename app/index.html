@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>橋面オルソビューア</title>
+<link rel="stylesheet" href="app/vendor/photo-sphere-viewer/core/index.css">
+<link rel="stylesheet" href="app/vendor/photo-sphere-viewer/markers-plugin/index.css">
+<link rel="stylesheet" href="app/style.css">
+<script src="app/vendor/openseadragon/openseadragon.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "./app/vendor/three/three.module.min.js",
+  "@photo-sphere-viewer/core": "./app/vendor/photo-sphere-viewer/core/index.module.js",
+  "@photo-sphere-viewer/markers-plugin": "./app/vendor/photo-sphere-viewer/markers-plugin/index.module.js"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand">橋面オルソビューア</div>
+  <nav>
+    <button data-tab="import" class="tab">取込・解析</button>
+    <button data-tab="view" class="tab">表示</button>
+  </nav>
+  <div class="hbtns">
+    <button id="btn-pkg-open" class="hb" title="プロジェクトファイル（.orthoproj）を開く">開く…</button>
+    <button id="btn-pkg-save" class="hb" title="Ctrl+S">上書き保存</button>
+    <button id="btn-pkg-saveas" class="hb" title="閲覧・スケッチ・出力に必要なものを 1 ファイルにまとめて保存">名前を付けて保存…</button>
+    <button id="btn-export" class="hb" title="スケッチを DXF・JPG・PDF・CSV に出力">出力…</button>
+    <button id="btn-lan" class="hb" title="PC と iPad を同じネットワークにつないで、iPad のブラウザから閲覧・スケッチする">iPad 接続…</button>
+    <button id="btn-fieldpc" class="hb" title="iPad 単体で使う現場用データの書き出し、iPad で記入したスケッチの取り込み">iPad 単体用…</button>
+    <button id="btn-field-import" class="hb field-only" title="PC で書き出した現場用データ（ZIP）を取り込む">データを取り込む…</button>
+    <button id="btn-field-export" class="hb field-only" title="記入したスケッチを書き出して PC に渡す">スケッチを書き出す…</button>
+    <input type="file" id="field-file" accept=".zip,application/zip" hidden>
+  </div>
+  <div id="projname" class="projname"></div>
+</header>
+
+<section id="tab-import" class="panel">
+  <div class="card">
+    <h2>解析の実行・プロジェクトを開く</h2>
+    <label>insp フォルダ</label>
+    <div class="row"><input id="insp" type="text" placeholder="D:\...\insp のフォルダ"><button id="pick-insp">参照…</button></div>
+    <label>出力（プロジェクト）フォルダ</label>
+    <div class="row"><input id="out" type="text" placeholder="D:\...\解析結果"><button id="pick-out">参照…</button></div>
+    <fieldset class="sidewalk">
+      <legend>歩道（オルソに含める範囲）</legend>
+      <div class="grid">
+        <label>歩道の幅 [m]（縁石から外側、0 = 含めない）</label><input id="opt-sidewalk-width" type="number" step="0.1" min="0" max="6" value="0">
+        <label>歩道の段差 [m]（現場で測った値）</label><input id="opt-sidewalk-step" type="number" step="0.005" min="0" max="0.5" value="0">
+        <label>縁石の位置 y [m]（空欄 = 自動）</label><input id="opt-curb-y" type="number" step="0.01" max="0" placeholder="自動（段差から推定）">
+      </div>
+      <label class="check"><input id="opt-remove-people" type="checkbox" checked> 歩道側の撮影者を消す（両隣の画像で置き換える）</label>
+      <div class="note">縁石の位置は、撮影位置の列を 0 として車道と反対側が負。自動のときは段差の値を使って隣り合う画像のずれから求めます（結果は log.txt・report.md に記録）。解析済みのプロジェクトは「オルソを作り直す」で反映できます（20 枚で約 2〜3 分）。</div>
+    </fieldset>
+    <details>
+      <summary>解析の設定</summary>
+      <div class="grid">
+        <label>中央破線の線長 [m]</label><input id="opt-dash-len" type="number" step="0.001" value="4.975">
+        <label>中央破線の周期 [m]</label><input id="opt-dash-period" type="number" step="0.001" value="10.0">
+        <label>初期のカメラ高さ [m]</label><input id="opt-h0" type="number" step="0.1" value="3.0">
+        <label>オルソの分解能 [m/画素]</label><input id="opt-res" type="number" step="0.0005" value="0.0025">
+      </div>
+      <label class="check"><input id="opt-clean-cache" type="checkbox"> 解析後に再実行用の中間ファイル（cache の画像・特徴点）を削除して容量を減らす（20 枚で約 0.9 GB 減。再実行するときは、消したものを作り直すため少し時間がかかります）</label>
+    </details>
+    <div id="projstate" class="note"></div>
+    <div class="row buttons">
+      <button id="btn-run" class="primary">解析を実行</button>
+      <button id="btn-prepare">表示用データを作成</button>
+      <button id="btn-reortho">オルソを作り直す</button>
+      <button id="btn-open" class="primary">開く</button>
+    </div>
+  </div>
+  <div class="card" id="jobcard" hidden>
+    <h2>進捗</h2>
+    <ol id="stages"></ol>
+    <pre id="joblog"></pre>
+  </div>
+</section>
+
+<section id="tab-view" class="panel" hidden>
+  <div id="view-main">
+    <div id="ortho-wrap">
+      <div id="ortho"></div>
+      <svg id="ortho-svg"></svg>
+      <div id="coord" class="hud">x — m, y — m</div>
+      <div id="scalebar" class="scalebar"><div class="bar"></div><span></span></div>
+    </div>
+    <div id="pano-wrap">
+      <div id="pano"></div>
+      <div class="pano-bar">
+        <button id="prev">◀ 前の画像</button>
+        <span id="panoinfo">オルソ上をクリックすると、その地点を写した 360°画像を開きます</span>
+        <button id="next">次の画像 ▶</button>
+      </div>
+    </div>
+  </div>
+  <aside id="side">
+    <div class="seg2">
+      <button id="mode-view" class="active">閲覧モード</button>
+      <button id="mode-sketch">スケッチモード</button>
+    </div>
+    <div id="toolbar" hidden>
+      <div class="tools">
+        <button data-tool="select" class="active">選択</button>
+        <button data-tool="crack"><i class="dot k-crack"></i>ひび割れ</button>
+        <button data-tool="pothole"><i class="dot k-pothole"></i>ポットホール</button>
+        <button data-tool="other"><i class="dot k-other"></i>その他</button>
+        <button data-tool="span" title="地覆の根元の印を左右 2 か所クリック"><i class="dot k-span"></i>径間区分</button>
+        <button data-tool="detect" class="server-only" title="オルソ上で範囲をドラッグして、ひび割れを自動検出">ひび割れ自動検出</button>
+      </div>
+      <div class="tools" id="methods" hidden>
+        <span class="lbl">描き方</span>
+        <button data-method="click" class="active" title="クリックで頂点を置く">頂点</button>
+        <button data-method="free" title="押したままなぞって囲む">自由線</button>
+        <button data-method="rect" title="対角の 2 点をドラッグ">矩形</button>
+      </div>
+      <div class="tools">
+        <button id="undo" title="Ctrl+Z">↶ 元に戻す</button>
+        <button id="redo" title="Ctrl+Y">↷ やり直し</button>
+        <button id="del" title="Delete">削除</button>
+      </div>
+      <div class="tools touchbtns">
+        <button id="finish" title="描いている図形を確定（ダブルクリック・Enter と同じ）">✓ 確定</button>
+        <button id="backpt" title="直前の頂点を削除（Backspace と同じ）">1点戻す</button>
+        <button id="cancelbtn" title="描画・選択を取り消す（Esc と同じ）">取消</button>
+      </div>
+      <div class="hint" id="hint"></div>
+    </div>
+    <div class="opts">
+      <label><input type="checkbox" id="clscolor"> ひび割れを大小で色分け</label>
+      <label><input type="checkbox" id="spannum" checked> 径間番号（第k径間）を表示</label>
+      <label class="touchonly" title="オフのときは、ペン（とマウス）で描き、指は画面の移動・拡大に使います"><input type="checkbox" id="fingerdraw"> 指でも描く</label>
+      <span id="clsleg" class="clsleg" hidden><i class="dot" style="background:#dc2626"></i>大 <i class="dot" style="background:#f97316"></i>中 <i class="dot" style="background:#eab308"></i>小</span>
+    </div>
+    <div id="cands" class="cands" hidden></div>
+    <div id="selinfo" class="selinfo" hidden></div>
+    <div id="toast" class="toast" hidden></div>
+    <div class="listhead">スケッチ一覧 <span id="listcount"></span></div>
+    <div class="listwrap">
+      <table id="list">
+        <thead><tr><th>番号</th><th>種類</th><th>長さ／面積</th><th>径間</th><th>主画像</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </aside>
+</section>
+
+<div id="busy" class="busy" hidden><div class="busybox" id="busymsg">処理中…</div></div>
+
+<div id="exportdlg" class="modal" hidden>
+  <div class="modalbox">
+    <h2>スケッチの出力</h2>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="ex-dxf" checked> DXF（R2000・Shift-JIS、mm、オルソ画像を参照）</label>
+      <label class="check"><input type="checkbox" id="ex-jpg" checked> JPG（スケッチ入りの 10 m タイル＋全体図、jgw 付き）</label>
+      <label class="check"><input type="checkbox" id="ex-pdf" checked> PDF（確認用、A3 横・1/100）</label>
+      <label class="check"><input type="checkbox" id="ex-csv" checked> CSV（変状一覧、Excel 用 UTF-8 BOM 付き）</label>
+    </div>
+    <label>出力先フォルダ</label>
+    <div class="row"><input id="ex-dir" type="text" placeholder="D:\...\出力"><button id="ex-pick">参照…</button></div>
+    <div id="ex-msg" class="note"></div>
+    <div class="row buttons">
+      <button id="ex-run" class="primary">出力する</button>
+      <button id="ex-close">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<div id="fielddlg" class="modal" hidden>
+  <div class="modalbox">
+    <h2>iPad 単体で使う（現場に PC を持っていかないとき）</h2>
+    <div class="note">
+      ① 「現場用データを書き出す」で ZIP を作り、AirDrop などで iPad に送ります（360°画像は幅 4096 に縮小）。<br>
+      ② iPad の現場用アプリ（ホーム画面に追加したもの）で「データを取り込む…」を押し、その ZIP を選びます。<br>
+      ③ 現場ではネットなしで閲覧・スケッチできます。戻ったら iPad で「スケッチを書き出す…」→ AirDrop などで PC に送ります。<br>
+      ④ ここで「iPad のスケッチを取り込む」を押し、その JSON を選びます。同じ図形を PC と iPad の両方で直していたら、あとで直した方を残して一覧に出します。
+    </div>
+    <div class="row buttons">
+      <button id="fd-export" class="primary">現場用データを書き出す…</button>
+      <button id="fd-import" class="primary">iPad のスケッチを取り込む…</button>
+      <button id="fd-close">閉じる</button>
+    </div>
+    <div id="fd-msg" class="note fdmsg"></div>
+  </div>
+</div>
+
+<div id="landlg" class="modal" hidden>
+  <div class="modalbox">
+    <h2>iPad から使う（現場、インターネット不要）</h2>
+    <label class="check"><input type="checkbox" id="lan-on"> iPad（同じネットワークの機器）からの接続を受け付ける</label>
+    <div id="lan-info" class="laninfo"></div>
+    <div class="note">
+      つなぎ方：① PC の「モバイル ホットスポット」をオン（インターネット接続がなくても使えます）、または SIM なしの Wi-Fi ルーターに PC と iPad をつなぐ。
+      ② iPad の Safari で上のアドレスを開く（初回だけアクセスキーを入力。ホーム画面に追加しておくと便利）。<br>
+      初めて有効にしたとき Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください（ホットスポットが「パブリック」の場合は「パブリック」も）。<br>
+      iPad からは、PC で開いているプロジェクトの閲覧・スケッチ・上書き保存ができます（解析・別のプロジェクトを開く・出力は PC で行います）。
+      PC と iPad で同じプロジェクトを同時に開いていると、片方の変更は 2 秒ほどでもう片方にも表示されます。
+    </div>
+    <div class="row buttons"><button id="lan-close">閉じる</button></div>
+  </div>
+</div>
+
+<script type="module" src="app/app.js"></script>
+</body>
+</html>
