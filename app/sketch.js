@@ -10,7 +10,8 @@ const STEP = 0.015;       // 360°に投影するときの細分間隔 [m]
 const PANO_MAX = 15;      // 360°に描く最大距離 [m]（遠い部分は描かない）
 const WARN_DIST = 7;      // 360°で記入するとき、これより遠いと警告 [m]
 const SNAP_PX = 8;        // 既存の線にスナップする距離（画面上の画素）
-const FREE_STEP = 0.02;   // 自由線を保存するときの点の間隔 [m]
+const SIMP_TOL = 0.0015;  // 自由線を保存するときの簡略化（Douglas–Peucker）の許容誤差 [m]
+const CLOSE_DIST = 0.005; // 自由線で囲んだ終点が始点からこれより近ければ、同じ点として閉じる [m]
 const METHODS = { click: '頂点', free: '自由線', rect: '矩形' };
 
 export function createSketch(A) {
@@ -22,8 +23,11 @@ export function createSketch(A) {
   // 径間区分線の表示名：名前（A1・P3 など）があればそれ、なければ番号
   const spanLabel = (s) => ((s.span_name || '').trim() || s.code);
   const isPolyTool = () => GEOM[K.tool] === 'polygon';
+  // 描き方（頂点・自由線・矩形）を選べる種類。ひび割れは頂点・自由線、ポットホール・その他は 3 つとも
+  const hasMethods = () => ['crack', 'pothole', 'other'].includes(K.tool);
+  const method = () => (K.tool === 'crack' && K.method === 'rect' ? 'free' : K.method);
   // 自由線・矩形（ドラッグで描く）を使う状態か。自動検出の範囲指定もドラッグ
-  const dragMethod = () => K.mode === 'sketch' && ((isPolyTool() && K.method !== 'click') || K.tool === 'detect');
+  const dragMethod = () => K.mode === 'sketch' && ((hasMethods() && method() !== 'click') || K.tool === 'detect');
   // クリックで頂点を置く状態か
   const clickDrawing = () => K.mode === 'sketch' && K.tool !== 'select' && K.tool !== 'detect' && !dragMethod();
   const svg = $('ortho-svg');
@@ -180,28 +184,48 @@ export function createSketch(A) {
     }
     return st.pts;
   }
-  function decimate(pts, step) {   // 自由線の点を間引く（前の点から step 以上離れた点だけ残す）
-    const out = [pts[0]];
-    for (const p of pts.slice(1)) { const q = out[out.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= step) out.push(p); }
-    const last = pts[pts.length - 1], q = out[out.length - 1];
-    if (out.length > 1 && Math.hypot(last[0] - out[0][0], last[1] - out[0][1]) < step / 2) out.pop();   // 始点に戻った点は不要
-    else if (q !== last && Math.hypot(last[0] - q[0], last[1] - q[1]) > step / 4) out.push(last);
-    return out;
+  function simplify(pts, tol) {   // 自由線の点を減らす（Douglas–Peucker：形の誤差が tol 以内になるように）
+    if (pts.length < 3) return pts.slice();
+    const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]];
+    while (stack.length) {
+      const [a, b] = stack.pop();
+      let md = 0, mi = -1;
+      for (let i = a + 1; i < b; i++) {
+        const d = segDist(pts[i][0], pts[i][1], pts[a][0], pts[a][1], pts[b][0], pts[b][1]);
+        if (d > md) { md = d; mi = i; }
+      }
+      if (md > tol) { keep[mi] = 1; stack.push([a, mi], [mi, b]); }
+    }
+    return pts.filter((_, i) => keep[i]);
   }
+  const lineLen = (g) => g.reduce((a, p, i) => (i ? a + Math.hypot(p[0] - g[i - 1][0], p[1] - g[i - 1][1]) : 0), 0);
   function startStroke(p, source, sourceIndex) {
-    K.stroke = { kind: K.tool, method: K.tool === 'detect' ? 'rect' : K.method, source, sourceIndex, pts: [[p.x, p.y]] };
+    K.stroke = { kind: K.tool, method: K.tool === 'detect' ? 'rect' : method(), source, sourceIndex, pts: [[p.x, p.y]] };
   }
-  function addStrokePt(p) {
+  // ps：1 点、または点の配列（ペンの細かい動き＝coalesced events をまとめて渡す）
+  function addStrokePt(ps) {
     const st = K.stroke;
-    if (st.method === 'rect') st.pts = [st.pts[0], [p.x, p.y]];
-    else { const q = st.pts[st.pts.length - 1]; if (Math.hypot(p.x - q[0], p.y - q[1]) >= 0.003) st.pts.push([p.x, p.y]); }
+    for (const p of (Array.isArray(ps) ? ps : [ps])) {
+      if (st.method === 'rect') st.pts = [st.pts[0], [p.x, p.y]];
+      else { const q = st.pts[st.pts.length - 1]; if (Math.hypot(p.x - q[0], p.y - q[1]) >= 0.001) st.pts.push([p.x, p.y]); }
+    }
     drawOrtho(); drawPano();
   }
   const endStroke = serial(async () => {
     const st = K.stroke; if (!st) return;
     K.stroke = null;
     if (st.kind === 'detect') { await runDetect(st); return; }
-    const g = st.pts.length < 2 ? null : (st.method === 'rect' ? strokeGeom(st) : decimate(st.pts, FREE_STEP));
+    let g = st.pts.length < 2 ? null : (st.method === 'rect' ? strokeGeom(st) : simplify(st.pts, SIMP_TOL));
+    if (GEOM[st.kind] === 'line') {           // ひび割れ：なぞった線（閉じない）
+      if (!g || lineLen(g) < 0.01) {
+        if (st.pts.length > 1) toast('線が短すぎるため記入しませんでした（1 cm 未満）');
+        drawOrtho(); drawPano(); return;
+      }
+      await createGeom(st.kind, g, st.source, st.sourceIndex);
+      return;
+    }
+    if (g && st.method !== 'rect' && g.length > 3 && Math.hypot(g[0][0] - g[g.length - 1][0], g[0][1] - g[g.length - 1][1]) < CLOSE_DIST) g.pop();
     if (!g || g.length < 3 || polyArea(g) < 1e-4) {
       if (st.pts.length > 1) toast('図形が小さすぎるため記入しませんでした（1 cm² 未満）');
       drawOrtho(); drawPano(); return;
@@ -386,7 +410,8 @@ export function createSketch(A) {
     if (st && st.pts.length > 1) {
       const ps = strokeGeom(st).map((p) => toEl(p[0], p[1]).join(',')).join(' ');
       const c = st.kind === 'detect' ? '#ffffff' : COLORS[st.kind];
-      parts.push(`<polygon points="${ps}" fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="2.5" stroke-dasharray="6 4"/>`);
+      if (GEOM[st.kind] === 'line') parts.push(`<polyline points="${ps}" fill="none" stroke="${c}" stroke-width="2.5"/>`);
+      else parts.push(`<polygon points="${ps}" fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="2.5" stroke-dasharray="6 4"/>`);
     }
     if (K.snap && clickDrawing()) {     // スナップ先の印（ひし形）
       const [x, y] = toEl(K.snap.x, K.snap.y);
@@ -657,7 +682,9 @@ export function createSketch(A) {
     }, true);
     el.addEventListener('pointermove', (ev) => {
       if (K.stroke && K.stroke.source === 'pano') {
-        const p = panoPoint(ev); if (p) addStrokePt(p);
+        const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
+        const ps = (evs.length ? evs : [ev]).map(panoPoint).filter(Boolean);
+        if (ps.length) addStrokePt(ps);
         ev.stopPropagation(); return;
       }
       if (!clickDrawing()) { if (K.panoSnap) { K.panoSnap = null; drawPanoSnap(); } return; }
@@ -761,8 +788,10 @@ export function createSketch(A) {
         + '候補はクリックまたは一覧で選び、「採用」でひび割れとして保存、「✕」で削除します。大小は範囲内の相対的な順位です。';
     }
     else if (dragMethod()) {
-      h.innerHTML = K.method === 'free'
-        ? `${NAMES[K.tool]}（自由線）：オルソまたは 360°画像の路面を、マウスを押したままなぞって囲みます。離すと閉じて保存します（${FREE_STEP * 100} cm 間隔に間引き）。<br>`
+      h.innerHTML = method() === 'free'
+        ? (GEOM[K.tool] === 'line'
+          ? `${NAMES[K.tool]}（自由線）：オルソまたは 360°画像の路面を、ペン（マウス）でなぞります。離すとその線で保存します。<br>`
+          : `${NAMES[K.tool]}（自由線）：オルソまたは 360°画像の路面を、ペン（マウス）でなぞって囲みます。離すと閉じて保存します。<br>`)
         : `${NAMES[K.tool]}（矩形）：対角の 2 点をドラッグで指定します（道路の座標軸に平行な長方形）。<br>`;
       h.innerHTML += 'ドラッグ中は画面を動かせません。移動はホイール（拡大縮小）か、描き方を「頂点」にして行ってください。Esc で取消。';
     } else {
@@ -790,15 +819,25 @@ export function createSketch(A) {
     if (K.draft && K.draft.kind !== t) K.draft = null;
     document.querySelectorAll('#toolbar [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
     $('ortho-wrap').classList.toggle('drawing', K.mode === 'sketch' && t !== 'select');
-    $('methods').hidden = !isPolyTool();
+    $('methods').hidden = !hasMethods();
+    showMethod();
     K.snap = null; K.panoSnap = null; K.stroke = null;
     drawOrtho(); drawPano(); renderHint();
   }
+  function showMethod() {     // ひび割れには矩形がない（矩形を選んでいたら自由線）
+    const m = method();
+    document.querySelectorAll('#methods [data-method]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.method === m);
+      if (b.dataset.method === 'rect') b.hidden = K.tool === 'crack';
+    });
+  }
   function setMethod(m) {
     K.method = m; K.draft = null; K.stroke = null;
-    document.querySelectorAll('#methods [data-method]').forEach((b) => b.classList.toggle('active', b.dataset.method === m));
+    showMethod();
     drawOrtho(); drawPano(); renderHint();
   }
+  // タッチ端末（iPad）はペンでなぞる自由線を最初から選んでおく
+  if (matchMedia('(pointer: coarse)').matches) { K.method = 'free'; showMethod(); }
   document.querySelectorAll('#methods [data-method]').forEach((b) => { b.onclick = () => setMethod(b.dataset.method); });
   $('mode-view').onclick = () => setMode('view');
   $('mode-sketch').onclick = () => setMode('sketch');

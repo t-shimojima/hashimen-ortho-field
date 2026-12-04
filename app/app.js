@@ -231,7 +231,15 @@ function initOrtho() {
     });
     S.osd.addHandler('canvas-drag', (e) => {
       if (press && e.position.distanceTo(press.pos) > 12) press = null;
-      if (SK.onOrthoDrag(toXY(e.position))) e.preventDefaultAction = true;
+      if (!SK.state.stroke) return;
+      // ペンの細かい動き（coalesced events）も使って、なめらかな線にする
+      const oe = e.originalEvent, evs = oe && oe.getCoalescedEvents ? oe.getCoalescedEvents() : [];
+      let ps = [toXY(e.position)];
+      if (evs.length > 1) {
+        const r = S.osd.canvas.getBoundingClientRect();
+        ps = evs.map((v) => toXY(new OpenSeadragon.Point(v.clientX - r.left, v.clientY - r.top)));
+      }
+      if (SK.onOrthoDrag(ps)) e.preventDefaultAction = true;
     });
     S.osd.addHandler('canvas-drag-end', (e) => { if (SK.state.stroke) e.preventDefaultAction = true; });
     S.osd.addHandler('canvas-release', (e) => {
