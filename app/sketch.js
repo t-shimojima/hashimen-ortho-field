@@ -200,8 +200,23 @@ export function createSketch(A) {
     return pts.filter((_, i) => keep[i]);
   }
   const lineLen = (g) => g.reduce((a, p, i) => (i ? a + Math.hypot(p[0] - g[i - 1][0], p[1] - g[i - 1][1]) : 0), 0);
-  function startStroke(p, source, sourceIndex) {
-    K.stroke = { kind: K.tool, method: K.tool === 'detect' ? 'rect' : method(), source, sourceIndex, pts: [[p.x, p.y]] };
+  // ptr：描き始めたポインター（種類・番号）。手のひら・指など別のポインターの動き・離しでは、線を伸ばしたり終えたりしない
+  // ペンが一瞬離れても（JOIN_MS 以内に、離した所の近くから描き続ければ）同じ線として続ける
+  const JOIN_MS = 450, JOIN_PX = 30, JOIN_M = 0.06;
+  let joinTimer = 0;
+  function joinable(st, p, source, sourceIndex) {
+    if (!st || !st.up || st.method === 'rect' || st.source !== source || st.sourceIndex !== sourceIndex) return false;
+    const q = st.pts[st.pts.length - 1];
+    if (source === 'ortho') { const [ax, ay] = toEl(q[0], q[1]), [bx, by] = toEl(p.x, p.y); return Math.hypot(ax - bx, ay - by) <= JOIN_PX; }
+    return Math.hypot(p.x - q[0], p.y - q[1]) <= JOIN_M;
+  }
+  function startStroke(p, source, sourceIndex, ptr) {
+    const st = K.stroke;
+    if (joinable(st, p, source, sourceIndex)) {            // 続きの線
+      clearTimeout(joinTimer); st.up = false; st.ptr = ptr || {}; addStrokePt(p); return;
+    }
+    if (st && st.up) { clearTimeout(joinTimer); commitStroke(st); }   // 離した線を先に保存
+    K.stroke = { kind: K.tool, method: K.tool === 'detect' ? 'rect' : method(), source, sourceIndex, ptr: ptr || {}, pts: [[p.x, p.y]] };
   }
   // ps：1 点、または点の配列（ペンの細かい動き＝coalesced events をまとめて渡す）
   function addStrokePt(ps) {
@@ -212,9 +227,21 @@ export function createSketch(A) {
     }
     drawOrtho(); drawPano();
   }
-  const endStroke = serial(async () => {
-    const st = K.stroke; if (!st) return;
-    K.stroke = null;
+  // ペンを離した：少し待ってから保存する（その間に描き続ければ同じ線）
+  function endStroke() {
+    const st = K.stroke; if (!st || st.up) return;
+    if (st.kind === 'detect' || st.method === 'rect') { commitStroke(st); return; }
+    st.up = true;
+    clearTimeout(joinTimer);
+    joinTimer = setTimeout(() => { if (K.stroke === st) commitStroke(st); }, JOIN_MS);
+  }
+  function commitStroke(st) {
+    if (st.done) return;
+    st.done = true;
+    if (K.stroke === st) K.stroke = null;
+    saveStroke(st);
+  }
+  const saveStroke = serial(async (st) => {
     if (st.kind === 'detect') { await runDetect(st); return; }
     let g = st.pts.length < 2 ? null : (st.method === 'rect' ? strokeGeom(st) : simplify(st.pts, SIMP_TOL));
     if (GEOM[st.kind] === 'line') {           // ひび割れ：なぞった線（閉じない）
@@ -410,7 +437,7 @@ export function createSketch(A) {
     if (st && st.pts.length > 1) {
       const ps = strokeGeom(st).map((p) => toEl(p[0], p[1]).join(',')).join(' ');
       const c = st.kind === 'detect' ? '#ffffff' : COLORS[st.kind];
-      if (GEOM[st.kind] === 'line') parts.push(`<polyline points="${ps}" fill="none" stroke="${c}" stroke-width="2.5"/>`);
+      if (GEOM[st.kind] === 'line' || st.method !== 'rect') parts.push(`<polyline points="${ps}" fill="none" stroke="${c}" stroke-width="2.5"/>`);
       else parts.push(`<polygon points="${ps}" fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="2.5" stroke-dasharray="6 4"/>`);
     }
     if (K.snap && clickDrawing()) {     // スナップ先の印（ひし形）
@@ -483,18 +510,21 @@ export function createSketch(A) {
   }
   // 描画・ドラッグの途中でないか（もう一方の端末の変更を取り込んでよいか）
   const idle = () => !K.draft && !K.stroke && !K.drag && !K.pdrag && !document.activeElement?.matches?.('input, textarea');
-  function onOrthoPress(p) {
+  const samePtr = (ptr) => !ptr || !K.stroke.ptr || ((ptr.id == null || K.stroke.ptr.id == null || ptr.id === K.stroke.ptr.id) && (!ptr.type || ptr.type === K.stroke.ptr.type));
+  function onOrthoPress(p, ptr) {
     if (!dragMethod()) return false;
-    startStroke(p, 'ortho', null);
+    if (K.stroke && !K.stroke.up) return true;   // 描いている途中の別のポインター（手のひら・指）は無視
+    startStroke(p, 'ortho', null, ptr);
     return true;
   }
-  function onOrthoDrag(p) {
-    if (!K.stroke || K.stroke.source !== 'ortho') return false;
+  function onOrthoDrag(p, ptr) {
+    if (!K.stroke || K.stroke.source !== 'ortho' || K.stroke.up) return false;
+    if (!samePtr(ptr)) return true;          // 別のポインター：線は伸ばさず、画面も動かさない
     addStrokePt(p);
     return true;
   }
-  function onOrthoRelease() {
-    if (!K.stroke || K.stroke.source !== 'ortho') return false;
+  function onOrthoRelease(ptr) {
+    if (!K.stroke || K.stroke.source !== 'ortho' || !samePtr(ptr)) return false;
     endStroke();
     return true;
   }
@@ -675,13 +705,16 @@ export function createSketch(A) {
     el.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || !dragMethod() || K.tool === 'detect' || ev.target.closest('.psv-navbar')) return;
       if (ev.pointerType === 'touch' && !K.fingerDraw) return;   // 指は画像の回転に使う
+      if (K.stroke && !K.stroke.up) { ev.preventDefault(); ev.stopPropagation(); return; }   // 描いている途中の別のポインター
       const p = panoPoint(ev);
       if (!p) { toast('地平線より上は記入できません。路面からドラッグしてください。'); return; }
       ev.preventDefault(); ev.stopPropagation();   // 画像の回転を止める（以降の mousedown も発生しない）
-      startStroke(p, 'pano', S.cur);
+      startStroke(p, 'pano', S.cur, { id: ev.pointerId, type: ev.pointerType });
     }, true);
     el.addEventListener('pointermove', (ev) => {
-      if (K.stroke && K.stroke.source === 'pano') {
+      if (K.stroke && K.stroke.source === 'pano' && !K.stroke.up) {
+        ev.stopPropagation();
+        if (!samePtr({ id: ev.pointerId, type: ev.pointerType })) return;
         const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
         const ps = (evs.length ? evs : [ev]).map(panoPoint).filter(Boolean);
         if (ps.length) addStrokePt(ps);
@@ -696,7 +729,23 @@ export function createSketch(A) {
         drawPanoSnap();
       });
     }, true);
-    window.addEventListener('pointerup', () => { if (K.stroke && K.stroke.source === 'pano') endStroke(); });
+    const panoUp = (ev) => { if (K.stroke && K.stroke.source === 'pano' && samePtr({ id: ev.pointerId, type: ev.pointerType })) endStroke(); };
+    window.addEventListener('pointerup', panoUp);
+    window.addEventListener('pointercancel', panoUp);
+    // iPad：ペン（Apple Pencil）のタッチは画像の回転に使わない（回転は指）。360°ビューアーはタッチイベントで回転するので、ここで止める
+    // ペンかどうか：Safari の touchType、またはその直前の pointerdown の種類（pen）で判断する
+    let penDown = false;
+    el.addEventListener('pointerdown', (ev) => { if (ev.pointerType === 'pen') penDown = true; }, true);
+    const penUp = (ev) => { if (ev.pointerType === 'pen') setTimeout(() => { penDown = false; }, 50); };
+    window.addEventListener('pointerup', penUp, true);
+    window.addEventListener('pointercancel', penUp, true);
+    const stylus = (ev) => penDown || [...ev.changedTouches].some((t) => t.touchType === 'stylus');
+    const blockTouch = (ev) => {
+      if (ev.target.closest && ev.target.closest('.psv-navbar')) return;
+      const drawing = K.mode === 'sketch' && K.tool !== 'select';
+      if ((drawing && stylus(ev)) || (K.stroke && K.stroke.source === 'pano' && !K.stroke.up)) ev.stopImmediatePropagation();
+    };
+    ['touchstart', 'touchmove', 'touchend'].forEach((t) => el.addEventListener(t, blockTouch, { capture: true, passive: true }));
   }
   function onPanoClick(data) {
     if (K.mode !== 'sketch' || K.tool === 'select' || data.rightclick) return false;

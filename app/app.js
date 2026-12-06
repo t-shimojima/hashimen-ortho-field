@@ -227,7 +227,7 @@ function initOrtho() {
     let press = null;
     S.osd.addHandler('canvas-press', (e) => {
       press = { t: Date.now(), pos: e.position, type: ptype(e) };
-      if (drawPtr(ptype(e))) SK.onOrthoPress(toXY(e.position));
+      if (drawPtr(ptype(e))) SK.onOrthoPress(toXY(e.position), { id: e.originalEvent?.pointerId, type: ptype(e) });
     });
     S.osd.addHandler('canvas-drag', (e) => {
       if (press && e.position.distanceTo(press.pos) > 12) press = null;
@@ -239,11 +239,11 @@ function initOrtho() {
         const r = S.osd.canvas.getBoundingClientRect();
         ps = evs.map((v) => toXY(new OpenSeadragon.Point(v.clientX - r.left, v.clientY - r.top)));
       }
-      if (SK.onOrthoDrag(ps)) e.preventDefaultAction = true;
+      if (SK.onOrthoDrag(ps, { id: oe?.pointerId, type: ptype(e) })) e.preventDefaultAction = true;
     });
     S.osd.addHandler('canvas-drag-end', (e) => { if (SK.state.stroke) e.preventDefaultAction = true; });
     S.osd.addHandler('canvas-release', (e) => {
-      SK.onOrthoRelease();
+      SK.onOrthoRelease({ id: e.originalEvent?.pointerId, type: ptype(e) });
       // 指の長押し（0.6 秒）：右クリックと同じく、その地点の 360°画像を開く
       if (press && press.type === 'touch' && Date.now() - press.t > 600 && e.position.distanceTo(press.pos) <= 12) {
         const p = toXY(e.position); clickOrtho(p.x, p.y);
