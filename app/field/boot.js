@@ -7,8 +7,20 @@ async function start() {
     document.body.innerHTML = '<p style="padding:30px;font-size:18px">このブラウザでは使えません（iPad の Safari で開いてください）。</p>';
     return;
   }
-  await navigator.serviceWorker.register('sw.js');
+  const hadCtl = !!navigator.serviceWorker.controller;
+  const reg = await navigator.serviceWorker.register('sw.js');
   await navigator.serviceWorker.ready;
+  // 新しい版が公開されていたら、入れ替わったところで「再読み込み」を出す
+  if (hadCtl) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (document.querySelector('.updbar')) return;
+      const b = document.createElement('div');
+      b.className = 'updbar'; b.textContent = '新しい版があります。ここをタップして更新してください';
+      b.onclick = () => location.reload();
+      document.body.appendChild(b);
+    });
+    reg.update().catch(() => {});
+  }
   if (!navigator.serviceWorker.controller) {
     // 初回：サービスワーカーがこのページを扱い始めるのを待つ（来なければ読み込み直す）
     await new Promise((res) => {

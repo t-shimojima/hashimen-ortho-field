@@ -740,13 +740,38 @@ export function createSketch(A) {
     window.addEventListener('pointerup', penUp, true);
     window.addEventListener('pointercancel', penUp, true);
     const stylus = (ev) => penDown || [...ev.changedTouches].some((t) => t.touchType === 'stylus');
+    // ペンのタッチ（と描いている途中のタッチ）をビューアーに渡さない。preventDefault で画面のスクロール・拡大と、
+    // そこから起きる pointercancel（線が途中で切れる）も止める。「頂点」のときはタップ（クリック）は渡し、動き（回転）だけ止める
     const blockTouch = (ev) => {
       if (ev.target.closest && ev.target.closest('.psv-navbar')) return;
       const drawing = K.mode === 'sketch' && K.tool !== 'select';
-      if ((drawing && stylus(ev)) || (K.stroke && K.stroke.source === 'pano' && !K.stroke.up)) ev.stopImmediatePropagation();
+      const pen = stylus(ev);
+      let block = false;
+      if (K.stroke && K.stroke.source === 'pano' && !K.stroke.up) block = true;
+      else if (drawing && (pen || K.fingerDraw)) block = dragMethod() || (pen && ev.type === 'touchmove');
+      if (block) { ev.stopImmediatePropagation(); if (ev.cancelable) ev.preventDefault(); }
+      logInput(ev, block, pen);
     };
-    ['touchstart', 'touchmove', 'touchend'].forEach((t) => el.addEventListener(t, blockTouch, { capture: true, passive: true }));
+    ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((t) => el.addEventListener(t, blockTouch, { capture: true, passive: false }));
+    ['pointerdown', 'pointerup', 'pointercancel'].forEach((t) => el.addEventListener(t, (ev) => logInput(ev, null), true));
   }
+  // 入力の記録（ヘッダーの版をタップで表示）：iPad でペン・指がどう届いているかを確かめる
+  const inlog = [];
+  let lastMove = '';
+  function logInput(ev, block, pen) {
+    const log = $('inlog'); if (!log || log.hidden) return;
+    let t;
+    if (ev.type.startsWith('touch')) {
+      const tt = [...ev.changedTouches].map((x) => x.touchType || '?').join(',');
+      t = `${ev.type} [${tt}] pen=${pen ? 1 : 0} ${block ? '止めた' : 'ビューアーへ'}`;
+      if (ev.type === 'touchmove') { if (t === lastMove) return; lastMove = t; } else lastMove = '';
+    } else t = `${ev.type} ${ev.pointerType} id=${ev.pointerId}`;
+    const d = new Date();
+    inlog.push(`${String(d.getSeconds()).padStart(2, '0')}.${String(d.getMilliseconds()).padStart(3, '0')} ${t}`);
+    if (inlog.length > 30) inlog.shift();
+    log.textContent = `入力の記録（${K.mode}/${K.tool}/${method()}${K.stroke ? '/描画中' : ''}）\n` + inlog.join('\n');
+  }
+  if ($('appver')) $('appver').onclick = () => { const l = $('inlog'); l.hidden = !l.hidden; if (!l.hidden) l.textContent = '入力の記録：360°画像をペン・指で触ってください'; };
   function onPanoClick(data) {
     if (K.mode !== 'sketch' || K.tool === 'select' || data.rightclick) return false;
     if (K.lastPtr === 'touch' && !K.fingerDraw) return false;   // 指のタップは描かない（ペンで描く）

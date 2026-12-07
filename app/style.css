@@ -69,7 +69,13 @@ fieldset.sidewalk .grid { grid-template-columns: 300px 160px; }
 #list tr.sel { background: #dbeafe; }
 #ortho { position: absolute; inset: 0; }
 #pano-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; background: #000; }
-#pano { flex: 1; min-height: 0; }
+#pano { flex: 1; min-height: 0; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#pano .psv-container, #pano canvas { touch-action: none; }
+.appver { color: #94a3b8; font-size: 11px; white-space: nowrap; cursor: pointer; flex: none; }
+.inlog { position: fixed; right: 8px; bottom: 8px; z-index: 9999; margin: 0; padding: 6px 8px; max-width: 420px; max-height: 50vh; overflow: auto;
+  background: rgba(15, 23, 42, .88); color: #e2e8f0; font: 11px/1.4 monospace; border-radius: 6px; pointer-events: none; white-space: pre-wrap; }
+.updbar { position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 9999; background: #2563eb; color: #fff; padding: 8px 16px;
+  border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.3); cursor: pointer; font-size: 14px; }
 .pano-bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: #1f2937; color: #e5e7eb; }
 .pano-bar span { flex: 1; text-align: center; font-size: 13px; }
 .pano-bar button { background: #374151; color: #fff; border-color: #4b5563; }
